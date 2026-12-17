@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>LocalMind test</title><pre id="o"></pre>
+<script type="module">
+import { LocalMind } from '../src/brain/localMind.ts';
+import { SentenceStream } from '../src/core/sentences.ts';
+const o = document.getElementById('o'); const log = (s) => (o.textContent += s + '\n');
+const model = new URLSearchParams(location.search).get('model');
+const mind = new LocalMind(model, 'test');
+const t0 = performance.now();
+await mind.load((p) => window.__p = p);
+log('loaded in ' + Math.round(performance.now() - t0) + ' ms');
+const ac = new AbortController(); const seg = new SentenceStream(); let text = '', n = 0;
+const t1 = performance.now();
+for await (const d of mind.stream([{ role: 'system', content: 'Answer briefly.' }, { role: 'user', content: 'Name two planets.' }], ac.signal)) { text += d; n++; seg.push(d).forEach((s) => log('SENTENCE: ' + s)); }
+seg.flush().forEach((s) => log('SENTENCE: ' + s));
+log('reply: ' + JSON.stringify(text) + ' tokens=' + n + ' ms=' + Math.round(performance.now() - t1));
+// Interrupt test: abort after 3 tokens
+const ac2 = new AbortController(); let m = 0;
+for await (const d of mind.stream([{ role: 'user', content: 'Count from one to fifty in words.' }], ac2.signal)) { if (++m === 3) ac2.abort(); }
+log('interrupted after ' + m + ' deltas');
+window.__done = true;
+</script>
