@@ -45,6 +45,9 @@ export class Conductor extends Emitter<Events> {
   private spoken = '';
   /** Whether this turn's full reply is already in history. */
   private committed = false;
+  private relisten = 0;
+  /** The current speech is a scripted line (greeting), not part of the dialogue. */
+  private scripted = false;
   private awake = false;
   private loading: Promise<void> | null = null;
   private unbindEars: (() => void)[] = [];
@@ -59,7 +62,7 @@ export class Conductor extends Emitter<Events> {
     this.speaker = new Speaker(this.voice);
     this.speaker.on('line', (l) => {
       this.setMood('speaking');
-      this.spoken += (this.spoken ? ' ' : '') + l.text;
+      if (!this.scripted) this.spoken += (this.spoken ? ' ' : '') + l.text;
       this.emit('line', l);
     });
     this.speaker.on('word', (i) => this.emit('word', i));
@@ -91,20 +94,28 @@ export class Conductor extends Emitter<Events> {
   async wake() {
     if (this.loading) return this.loading;
     await unlockAudio();
-    // Ask for the microphone now, while we still hold the user's gesture.
-    const micReady = this.mic.open(this.settings.hearing === 'local').catch(() => {
-      this.emit('notice', { text: 'No microphone access. You can still type to Noema.', tone: 'error' });
-    });
+    primeSpeechSynthesis();
+    // Ask for the microphone now, while we still hold the user's gesture. In browser-hearing
+    // mode the stream only feeds the level meter, and on phones a second capture can starve the
+    // recogniser, so skip it there.
+    const wantMic = this.settings.hearing === 'local' || !matchMedia('(pointer: coarse)').matches;
+    const micReady = wantMic
+      ? this.mic.open(this.settings.hearing === 'local').catch(() => {
+          this.emit('notice', { text: 'No microphone access. You can still type to Noema.', tone: 'error' });
+        })
+      : Promise.resolve();
     this.loading = this.loadEngines().then(async () => {
       await micReady;
       this.awake = true;
       this.emit('progress', null);
       this.setMood('idle');
-      await this.say(GREETINGS[Math.floor(Math.random() * GREETINGS.length)]);
+      // Not awaited: the user may cut the greeting short, and waking is already done.
+      void this.say(GREETINGS[Math.floor(Math.random() * GREETINGS.length)]);
     });
     this.loading.catch((err: unknown) => {
       console.error('Wake failed', err);
       this.loading = null;
+      this.mic.close();
       this.emit('progress', null);
       this.setMood('dormant');
       this.emit('notice', { text: errorText(err, 'Noema could not wake.'), tone: 'error' });
@@ -143,6 +154,7 @@ export class Conductor extends Emitter<Events> {
     return new Promise((resolve) => {
       this.turn?.abort();
       this.speaker.open();
+      this.scripted = true;
       const off = this.speaker.on('done', () => { off(); resolve(); });
       this.speaker.push(text);
       this.speaker.close();
@@ -175,17 +187,20 @@ export class Conductor extends Emitter<Events> {
     this.turn = null;
     this.speaker.cancel();
     this.ears.stop();
-    if (wasReplying) {
-      // Memory holds only what the user actually heard.
+    if (wasReplying && !this.scripted) {
+      // Memory holds only what the user actually heard; an unanswered question is dropped
+      // so the next request never carries two user turns in a row.
       const heard = this.spoken ? this.spoken + ' —' : '';
       if (this.committed) {
         if (heard) this.history[this.history.length - 1].content = heard;
         else this.history.pop();
-        this.emit('transcript', this.history);
-      } else if (heard) this.commitAssistant(heard);
+      } else if (heard) this.history.push({ role: 'assistant', content: heard });
+      if (!heard && this.history.at(-1)?.role === 'user') this.history.pop();
+      this.emit('transcript', this.history);
     }
     this.spoken = '';
     this.committed = false;
+    this.scripted = false;
     if (toIdle && this.awake) this.setMood('idle');
   }
 
@@ -228,8 +243,9 @@ export class Conductor extends Emitter<Events> {
       clearTimeout(watchdog);
       if (turn.signal.aborted) return;
       for (const s of sentences.flush()) this.speaker.push(s);
-      if (!full.trim()) throw new Error('The model returned nothing. Try again.');
-      this.commitAssistant(sentencesToText(full));
+      const reply = sentencesToText(full);
+      if (!reply) throw new Error('The model returned nothing. Try again.');
+      this.commitAssistant(reply);
       this.committed = true;
       this.speaker.close();
     } catch (err) {
@@ -251,9 +267,14 @@ export class Conductor extends Emitter<Events> {
     if (this.turn && !this.turn.signal.aborted) this.turn = null;
     this.spoken = '';
     this.committed = false;
+    this.scripted = false;
     if (!this.awake) return;
-    if (this.settings.handsFree && this.mic.active) void this.listen();
-    else this.setMood('idle');
+    if (this.settings.handsFree && (this.mic.active || this.settings.hearing === 'browser')) {
+      // Let the voice's reverb tail fade so Noema doesn't hear itself.
+      this.setMood('idle');
+      clearTimeout(this.relisten);
+      this.relisten = window.setTimeout(() => this.mood === 'idle' && this.awake && void this.listen(), 450);
+    } else this.setMood('idle');
   }
 
   private bindEars() {
@@ -281,6 +302,8 @@ export class Conductor extends Emitter<Events> {
 
   /** Apply new settings, reloading only the engines that changed. */
   async apply(next: Settings) {
+    // Never tear engines down mid-load: let waking finish (or fail) first.
+    if (this.loading && !this.awake) await this.loading.catch(() => {});
     const prev = this.settings;
     this.settings = next;
     saveSettings(next);
@@ -319,12 +342,12 @@ export class Conductor extends Emitter<Events> {
     try {
       await Promise.all(tasks);
       this.emit('progress', null);
-      this.setMood('idle');
+      if (this.mood === 'thinking') this.setMood('idle');
       this.emit('notice', { text: 'Settings applied.', tone: 'info' });
     } catch (err) {
       this.emit('progress', null);
-      this.setMood('idle');
-      this.emit('notice', { text: (err as Error).message, tone: 'error' });
+      if (this.mood === 'thinking') this.setMood('idle');
+      this.emit('notice', { text: errorText(err, 'Could not apply settings.'), tone: 'error' });
     }
   }
 
@@ -341,7 +364,19 @@ export class Conductor extends Emitter<Events> {
   }
 }
 
-const sentencesToText = (s: string) => s.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+const sentencesToText = (s: string) => s.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '').trim();
+
+/** iOS only lets speech start inside a gesture; an empty utterance unlocks it for later. */
+function primeSpeechSynthesis() {
+  if (!('speechSynthesis' in globalThis)) return;
+  try {
+    const u = new SpeechSynthesisUtterance('');
+    u.volume = 0;
+    speechSynthesis.speak(u);
+  } catch {
+    /* not supported */
+  }
+}
 
 /** A readable message from anything thrown. */
 export function errorText(err: unknown, fallback: string): string {

@@ -100,7 +100,7 @@ export class SystemVoice implements VoiceEngine {
 
     return new Promise((resolve) => {
       this.finish = resolve;
-      const end = () => this.stop();
+      const end = () => this.finish === resolve && this.stop();
       u.onend = end;
       u.onerror = end;
       speechSynthesis.speak(u);

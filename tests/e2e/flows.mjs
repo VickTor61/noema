@@ -14,7 +14,8 @@ const waitMood = async (m, ms = 90000) => { await p.waitForFunction((m) => windo
 const say = async (t) => { await p.keyboard.press('/'); await p.fill('#composer-input', t); await p.press('#composer-input', 'Enter'); };
 const check = (name, ok, info) => console.log(ts(), ok ? 'PASS' : 'FAIL', name, info ? JSON.stringify(info) : '');
 
-await waitMood('idle', 120000); await waitMood('speaking'); await waitMood('idle'); check('greeting spoken, hands-free off -> idle', true);
+await waitMood('idle', 120000); await waitMood('speaking'); await p.waitForTimeout(600); await p.keyboard.press('Escape'); await p.waitForTimeout(500);
+{ const s0 = await st(); const dock = await p.locator('.dock').isVisible(); check('interrupting the greeting -> idle, dock usable', s0.mood === 'idle' && dock, { ...s0, dock }); }
 
 await say('Tell me about Mars'); await waitMood('thinking', 5000); check('typed input -> thinking', true);
 await waitMood('speaking'); await p.waitForTimeout(1500); await p.keyboard.press('Escape');

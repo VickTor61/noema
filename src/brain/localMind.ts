@@ -60,6 +60,10 @@ export class LocalMind implements Mind {
         top_p: 0.9,
         max_tokens: 320,
       });
+      if (signal.aborted) {
+        engine.interruptGenerate();
+        return;
+      }
       for await (const chunk of chunks) {
         if (signal.aborted) break;
         const d = chunk.choices[0]?.delta?.content;

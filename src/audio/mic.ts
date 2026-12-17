@@ -1,5 +1,8 @@
 import { analyserLevel, audioContext } from './context';
 
+/** addModule must run once per context; registerProcessor throws on a repeat. */
+const workletAdded = new WeakSet<BaseAudioContext>();
+
 const WORKLET = `
 class Tap extends AudioWorkletProcessor {
   process(inputs) {
@@ -25,15 +28,30 @@ export class Mic {
   private tail = new Float32Array(0);
   private phase = 0;
 
+  private opening: Promise<void> | null = null;
+  private tapping: Promise<void> | null = null;
+
   get active() {
     return !!this.stream;
   }
 
+  /** Safe to call repeatedly and concurrently. */
   async open(withPcm = false) {
-    if (this.stream) {
-      if (withPcm && !this.tap) await this.attachTap();
-      return;
+    this.opening ??= this.start().catch((err) => {
+      this.opening = null;
+      throw err;
+    });
+    await this.opening;
+    if (withPcm) {
+      this.tapping ??= this.attachTap().catch((err) => {
+        this.tapping = null;
+        throw err;
+      });
+      await this.tapping;
     }
+  }
+
+  private async start() {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
@@ -42,14 +60,16 @@ export class Mic {
     this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 1024;
     this.source.connect(this.analyser);
-    if (withPcm) await this.attachTap();
   }
 
   private async attachTap() {
     const ctx = audioContext();
-    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
-    await ctx.audioWorklet.addModule(url);
-    URL.revokeObjectURL(url);
+    if (!workletAdded.has(ctx)) {
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+      await ctx.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      workletAdded.add(ctx);
+    }
     this.tap = new AudioWorkletNode(ctx, 'noema-tap');
     const ratio = ctx.sampleRate / 16000;
     this.tap.port.onmessage = (e: MessageEvent<Float32Array>) => {
@@ -102,5 +122,7 @@ export class Mic {
     this.analyser = null;
     this.tap = null;
     this.pcmListener = null;
+    this.opening = null;
+    this.tapping = null;
   }
 }

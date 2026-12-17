@@ -46,7 +46,11 @@ export class LocalEars extends Ears {
         else if (m.type === 'text') { this.pending.get(m.id)?.(m.text); this.pending.delete(m.id); }
         else if (m.type === 'error') {
           if (m.id) { this.pending.get(m.id)?.(''); this.pending.delete(m.id); }
-          else reject(new Error(m.message));
+          else {
+            this.worker?.terminate();
+            this.worker = null;
+            reject(new Error(m.message));
+          }
         }
       };
       this.worker!.postMessage({ type: 'load' });

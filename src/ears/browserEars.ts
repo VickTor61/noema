@@ -66,8 +66,11 @@ export class BrowserEars extends Ears {
     rec.onerror = (e) => {
       if (e.error === 'no-speech' || e.error === 'aborted') return;
       this.listening = false;
+      const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
       const msg =
-        e.error === 'not-allowed' || e.error === 'service-not-allowed'
+        (e.error === 'not-allowed' || e.error === 'service-not-allowed') && activation && !activation.isActive
+          ? 'Tap the mic to talk.'
+          : e.error === 'not-allowed' || e.error === 'service-not-allowed'
           ? 'Microphone access was blocked. Allow it in the address bar, then try again.'
           : e.error === 'network'
             ? 'Browser speech recognition needs a connection. Switch Hearing to on-device in settings.'

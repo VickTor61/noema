@@ -15,6 +15,8 @@ export class Quality {
   private acc = 0;
   private frames = 0;
   private cooldown = 1.5;
+  /** Fastest sustained frame time seen: the display's real refresh interval. */
+  private floor = Infinity;
 
   get level() {
     return LEVELS[this.index];
@@ -32,7 +34,9 @@ export class Quality {
     const avg = this.acc / this.frames;
     this.acc = 0;
     this.frames = 0;
-    if (avg > 1 / 45 && this.index > 0) {
+    this.floor = Math.min(this.floor, avg);
+    // A 30 Hz-capped display (e.g. low-power mode) is not a slow GPU.
+    if (avg > Math.max(1 / 45, this.floor * 1.3) && this.index > 0) {
       this.index--;
       this.cooldown = 1;
       return true;

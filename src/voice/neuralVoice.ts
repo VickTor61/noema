@@ -27,6 +27,8 @@ export class NeuralVoice implements VoiceEngine<NeuralLine> {
   private source: AudioBufferSourceNode | null = null;
   private ticker = 0;
   private finish: (() => void) | null = null;
+  private safety = 0;
+  private out: GainNode;
 
   constructor(private voice: string) {
     const ctx = audioContext();
@@ -36,7 +38,7 @@ export class NeuralVoice implements VoiceEngine<NeuralLine> {
     const air = new BiquadFilterNode(ctx, { type: 'highshelf', frequency: 6500, gain: 1.5 });
     const room = new ConvolverNode(ctx, { buffer: impulse(ctx, 1.6, 3.2) });
     const wet = new GainNode(ctx, { gain: 0.16 });
-    const out = new GainNode(ctx, { gain: 0.95 });
+    const out = (this.out = new GainNode(ctx, { gain: 0.95 }));
     this.analyser = new AnalyserNode(ctx, { fftSize: 512, smoothingTimeConstant: 0.2 });
     this.input.connect(warm).connect(air).connect(out);
     air.connect(room).connect(wet).connect(out);
@@ -71,7 +73,12 @@ export class NeuralVoice implements VoiceEngine<NeuralLine> {
           if (this.slowStreak === 3) this.onSlow?.();
           p.resolve({ text: p.text, buffer });
         } else if (m.type === 'error') {
-          if (m.id == null) reject(new Error(m.message));
+          if (m.id == null) {
+            // Allow a later retry instead of pretending to be ready.
+            this.worker?.terminate();
+            this.worker = null;
+            reject(new Error(m.message));
+          }
           else {
             this.pending.get(m.id)?.reject(new Error(m.message));
             this.pending.delete(m.id);
@@ -90,9 +97,10 @@ export class NeuralVoice implements VoiceEngine<NeuralLine> {
     });
   }
 
-  play(line: NeuralLine, onWord: (i: number) => void): Promise<void> {
+  async play(line: NeuralLine, onWord: (i: number) => void): Promise<void> {
     this.stop();
     const ctx = audioContext();
+    if (ctx.state !== 'running') await ctx.resume().catch(() => {});
     const src = ctx.createBufferSource();
     src.buffer = line.buffer;
     src.connect(this.input);
@@ -113,11 +121,14 @@ export class NeuralVoice implements VoiceEngine<NeuralLine> {
     return new Promise((resolve) => {
       this.finish = resolve;
       src.onended = () => this.stop();
+      // If the audio clock stalls (device switch, phone call), never hang the conversation.
+      this.safety = window.setTimeout(() => this.finish === resolve && this.stop(), (line.buffer.duration + 1.5) * 1000);
     });
   }
 
   stop() {
     clearInterval(this.ticker);
+    clearTimeout(this.safety);
     if (this.source) {
       this.source.onended = null;
       try { this.source.stop(); } catch { /* not started */ }
@@ -146,6 +157,8 @@ export class NeuralVoice implements VoiceEngine<NeuralLine> {
     this.cancel();
     this.worker?.terminate();
     this.worker = null;
+    this.out.disconnect();
+    this.input.disconnect();
   }
 }
 
