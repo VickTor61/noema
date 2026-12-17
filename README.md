@@ -1,5 +1,7 @@
 # Noema
 
+**Live:** https://vicktor61.github.io/noema/
+
 A voice-first intelligence you can talk to, rendered as a living field of light.
 
 Speak, and it listens. It thinks, and the light turns and gathers. It answers aloud, and each word lights up in the subtitles as it is spoken. Everything runs in the browser on open-source models. There is no backend and no account.
@@ -68,7 +70,7 @@ npm run preview
 
 ## Deploy
 
-Any static host works. `netlify.toml` and `vercel.json` are included. They send `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers, which enable multithreaded WebAssembly and make the on-device voice and hearing faster. On a host that can't set headers (e.g. GitHub Pages), everything still works, single-threaded.
+Pushing to `master` deploys to GitHub Pages through `.github/workflows/pages.yml`. Any other static host works too. `netlify.toml` and `vercel.json` are included. They send `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers, which enable multithreaded WebAssembly and make the on-device voice and hearing faster. On a host that can't set headers (e.g. GitHub Pages), everything still works, single-threaded.
 
 For link previews on X/Twitter, set `og:image` in `index.html` to an absolute URL on your domain.
 
